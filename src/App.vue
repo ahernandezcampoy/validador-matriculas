@@ -1,75 +1,157 @@
 <script setup>
-import { ref } from 'vue';
-import { supabase } from './lib/supabase';
-import { validarLetrasMatricula, segmentarPalabraCoincidente } from './utils/matriculas';
+import { ref, onMounted } from 'vue';
+import PlateInput from './components/PlateInput.vue';
+import WordResultList from './components/WordResultList.vue';
+import RulesDrawer from './components/RulesDrawer.vue';
+import ReportWordModal from './components/ReportWordModal.vue';
+import { useBuscadorMatricula } from './composables/useBuscadorMatricula';
+import { generarMatriculaAleatoria } from './utils/matriculas';
 
-const entrada = ref('MDR');
-const resultados = ref([]);
-const cargando = ref(false);
-const errorMsg = ref('');
+const letrasEntrada = ref('MDR');
+const numeroDecorativo = ref('1234');
+const mostrarReglas = ref(false);
+const palabraAReportar = ref(null);
 
-async function probarBusqueda() {
-  errorMsg.value = '';
-  const { valida, letras, error } = validarLetrasMatricula(entrada.value);
+const {
+  resultados,
+  totalDisponibles,
+  letrasBuscadas,
+  modoAleatorio,
+  cargando,
+  errorMsg,
+  historial,
+  idsReportados,
+  buscarPalabras,
+  limpiarHistorial,
+  enviarReporte,
+} = useBuscadorMatricula();
 
-  if (!valida) {
-    errorMsg.value = error;
-    resultados.value = [];
-    return;
-  }
+onMounted(() => {
+  buscarPalabras(letrasEntrada.value);
+});
 
-  cargando.value = true;
-  const { data, error: rpcError } = await supabase.rpc('buscar_palabras_matricula', {
-    p_letras: letras,
-    p_limite: 10,
-    p_aleatorio: false,
-  });
-  cargando.value = false;
+function ejecutarBusqueda(letras, opciones = { aleatorio: false }) {
+  letrasEntrada.value = letras.toUpperCase();
+  buscarPalabras(letrasEntrada.value, opciones);
+}
 
-  if (rpcError) {
-    errorMsg.value = rpcError.message;
-    return;
-  }
+function probarMatriculaAleatoria() {
+  const { numero, letras } = generarMatriculaAleatoria(letrasEntrada.value);
+  numeroDecorativo.value = numero;
+  letrasEntrada.value = letras;
+  buscarPalabras(letras, { aleatorio: false });
+}
 
-  resultados.value = data ?? [];
+function seleccionarDeHistorial(letras) {
+  letrasEntrada.value = letras;
+  buscarPalabras(letras, { aleatorio: false });
+}
+
+async function manejarEnvioReporte(payload) {
+  await enviarReporte(payload);
 }
 </script>
 
 <template>
-  <main class="mx-auto max-w-md px-4 py-10">
-    <h1 class="text-xl font-bold tracking-tight text-slate-900">
-      Validador de Matrículas
-    </h1>
-    <p class="mt-1 text-sm text-slate-600">
-      Prueba de conexión con el esquema <code class="font-mono text-xs">juego-matriculas</code>.
-    </p>
+  <div class="min-h-screen bg-slate-50 text-slate-900">
+    <!-- Cabecera superior -->
+    <header class="border-b border-slate-200/80 bg-white">
+      <div class="mx-auto flex max-w-xl items-center justify-between px-4 py-3.5">
+        <div class="flex items-center gap-2.5">
+          <span
+            class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#003399] font-mono text-xs font-extrabold text-white shadow-xs"
+            aria-hidden="true"
+          >
+            E
+          </span>
+          <div>
+            <h1 class="text-base font-bold leading-tight tracking-tight text-slate-900">
+              Juego de las Matrículas
+            </h1>
+            <p class="text-[11px] text-slate-500">Validador de palabras en español</p>
+          </div>
+        </div>
 
-    <form class="mt-6 flex gap-2" @submit.prevent="probarBusqueda">
-      <input
-        v-model="entrada"
-        maxlength="3"
-        placeholder="MDR"
-        class="w-28 rounded-lg border border-slate-300 bg-white px-3 py-2 text-center font-mono text-lg font-bold uppercase tracking-widest focus:border-blue-600 focus:outline-none"
+        <button
+          type="button"
+          class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 cursor-pointer"
+          @click="mostrarReglas = !mostrarReglas"
+        >
+          {{ mostrarReglas ? 'Cerrar reglas' : 'Reglas' }}
+        </button>
+      </div>
+    </header>
+
+    <!-- Contenido principal -->
+    <main class="mx-auto max-w-xl px-4 py-6 sm:py-8">
+      <RulesDrawer :abierto="mostrarReglas" @cerrar="mostrarReglas = false" />
+
+      <!-- Componente matrícula española -->
+      <PlateInput
+        v-model="letrasEntrada"
+        :numero-matricula="numeroDecorativo"
+        :cargando="cargando"
+        @buscar="(letras) => ejecutarBusqueda(letras, { aleatorio: false })"
+        @aleatoria="probarMatriculaAleatoria"
       />
-      <button
-        type="submit"
-        :disabled="cargando"
-        class="flex-1 rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+
+      <!-- Error de validación o RPC -->
+      <p
+        v-if="errorMsg"
+        role="alert"
+        class="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-center text-xs font-medium text-red-700"
       >
-        {{ cargando ? 'Buscando...' : 'Buscar palabras' }}
-      </button>
-    </form>
+        {{ errorMsg }}
+      </p>
 
-    <p v-if="errorMsg" class="mt-3 text-sm text-red-600">{{ errorMsg }}</p>
+      <!-- Historial reciente -->
+      <section v-if="historial.length > 0" class="mt-6">
+        <div class="mb-2 flex items-center justify-between">
+          <span class="text-xs font-medium text-slate-500">Búsquedas recientes</span>
+          <button
+            type="button"
+            class="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+            @click="limpiarHistorial"
+          >
+            Borrar historial
+          </button>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            v-for="item in historial"
+            :key="item"
+            type="button"
+            class="rounded-lg border px-2.5 py-1 font-mono text-xs font-bold tracking-wider transition cursor-pointer"
+            :class="
+              letrasBuscadas === item
+                ? 'border-blue-600 bg-blue-600 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+            "
+            @click="seleccionarDeHistorial(item)"
+          >
+            {{ item }}
+          </button>
+        </div>
+      </section>
 
-    <ul v-if="resultados.length" class="mt-6 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
-      <li v-for="item in resultados" :key="item.id" class="px-4 py-3 text-lg">
-        <span
-          v-for="(seg, idx) in segmentarPalabraCoincidente(item.palabra, entrada)"
-          :key="idx"
-          :class="seg.coincide ? 'font-bold text-blue-600 underline decoration-blue-300' : 'text-slate-800'"
-        >{{ seg.texto }}</span>
-      </li>
-    </ul>
-  </main>
+      <!-- Lista de resultados -->
+      <WordResultList
+        :resultados="resultados"
+        :letras="letrasBuscadas"
+        :total-disponibles="totalDisponibles"
+        :modo-aleatorio="modoAleatorio"
+        :cargando="cargando"
+        :ids-reportados="idsReportados"
+        @cambiar-modo="(aleatorio) => ejecutarBusqueda(letrasBuscadas, { aleatorio })"
+        @reportar="(item) => (palabraAReportar = item)"
+      />
+    </main>
+
+    <!-- Modal de reporte de palabras -->
+    <ReportWordModal
+      :palabra-obj="palabraAReportar"
+      @cerrar="palabraAReportar = null"
+      @enviar="manejarEnvioReporte"
+    />
+  </div>
 </template>
